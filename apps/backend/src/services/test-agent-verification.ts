@@ -1,5 +1,6 @@
 import type { ModelMessage, ToolResultPart } from 'ai';
 
+import type { TestSourceQuery } from '../types/test-run';
 import type { QueryResult } from '../types/tools';
 import { truncateMiddle } from '../utils/utils';
 
@@ -18,6 +19,64 @@ export function buildVerificationMessages(
 		{ role: 'assistant', content: renderTranscript(responseMessages) },
 		{ role: 'user', content: buildVerificationPrompt(expectedColumns, queryResults) },
 	];
+}
+
+/** Only use stored rows when the whole visible answer is the same unambiguous Markdown table. */
+export function findDisplayedQueryResult(
+	text: string,
+	expectedColumns: string[],
+	queryResults: ReadonlyMap<string, QueryResult>,
+): { data: QueryResult['data']; sourceQuery: TestSourceQuery } | null {
+	const [entry] = queryResults;
+	if (queryResults.size !== 1 || !entry || expectedColumns.length === 0) {
+		return null;
+	}
+	const [queryId, result] = entry;
+	const sql = result.sqlQuery;
+	const lines = text
+		.trim()
+		.split(/\r?\n/)
+		.map((line) => line.trim());
+	if (!sql || result.data.length === 0 || lines.length !== result.data.length + 2) {
+		return null;
+	}
+	if (lines.some((line) => !line.startsWith('|') || !line.endsWith('|') || line.includes('\\|'))) {
+		return null;
+	}
+	const [headers, delimiters, ...rows] = lines.map((line) =>
+		line
+			.slice(1, -1)
+			.split('|')
+			.map((cell) => cell.trim()),
+	);
+	if (
+		headers.length !== expectedColumns.length ||
+		new Set(headers).size !== headers.length ||
+		headers.some((name) => !expectedColumns.includes(name) || !result.columns.includes(name)) ||
+		delimiters.length !== headers.length ||
+		delimiters.some((cell) => !/^:?-{3,}:?$/.test(cell))
+	) {
+		return null;
+	}
+
+	const matches = result.data.every(
+		(row, index) =>
+			rows[index].length === headers.length &&
+			headers.every((column, j) => {
+				const value = row[column];
+				if (typeof value === 'string' && /[<>&*_`[\]\\]/.test(value)) {
+					return false;
+				}
+				if (value === null) {
+					return rows[index][j] === 'NULL';
+				}
+				return (
+					(typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') &&
+					rows[index][j] === String(value)
+				);
+			}),
+	);
+	return matches ? { data: result.data, sourceQuery: { id: queryId, sql } } : null;
 }
 
 function renderTranscript(messages: ModelMessage[]): string {

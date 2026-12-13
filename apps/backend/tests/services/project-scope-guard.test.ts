@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import type { ProviderModelResult } from '../../src/agents/providers';
 import {
 	classifyProjectScope,
 	hasProjectScopeGuard,
@@ -20,6 +21,7 @@ vi.mock('ai', async (importOriginal) => ({
 }));
 vi.mock('../../src/agents/providers', () => ({ disableModelReasoning: mocks.disableModelReasoning }));
 vi.mock('../../src/agents/telemetry', () => ({ llmTelemetry: vi.fn(() => ({})) }));
+vi.mock('../../src/utils/logger', () => ({ logger: { warn: vi.fn() } }));
 vi.mock('../../src/utils/llm', () => ({ resolveProviderModel: mocks.resolveProviderModel }));
 vi.mock('../../src/utils/ai', () => ({
 	extractLastTextFromMessage: (message: UIMessage) =>
@@ -28,6 +30,11 @@ vi.mock('../../src/utils/ai', () => ({
 			.map((part) => part.text)
 			.join('\n'),
 }));
+
+const fallback = {
+	selection: { provider: 'openai', modelId: 'fallback' } as const,
+	config: { model: { modelId: 'fallback' }, providerOptions: {} } as ProviderModelResult,
+};
 
 const rules = `# Project rules
 | Richiesta | File | Ambito |
@@ -64,13 +71,16 @@ describe('project scope classification', () => {
 		vi.clearAllMocks();
 		mocks.resolveProviderModel.mockResolvedValue({ model: { modelId: 'gpt-6-luna' } });
 		mocks.disableModelReasoning.mockReturnValue({ model: { modelId: 'gpt-6-luna' } });
-		mocks.generateText.mockResolvedValue({ output: { scope: 'inside' } });
+		mocks.generateText.mockResolvedValue({ output: { scope: 'inside', question: null } });
 	});
 
 	it.each(['chi sei', ' Cosa sai fare?! ', 'di cosa ti occupi.'])(
 		'keeps identity questions local: %s',
 		async (text) => {
-			expect(await classifyProjectScope('project-1', rules, [message('user', text)])).toBe('inside');
+			expect(await classifyProjectScope('project-1', rules, [message('user', text)])).toEqual({
+				scope: 'inside',
+				question: null,
+			});
 			expect(mocks.resolveProviderModel).not.toHaveBeenCalled();
 			expect(mocks.generateText).not.toHaveBeenCalled();
 		},
@@ -81,7 +91,7 @@ describe('project scope classification', () => {
 		{ messages: [message('user', '   ')] },
 		{ messages: [message('assistant', '100 esecuzioni')] },
 	])('requires a nonempty latest user message', async ({ messages }) => {
-		expect(await classifyProjectScope('project-1', rules, messages)).toBe('unclear');
+		expect(await classifyProjectScope('project-1', rules, messages)).toEqual({ scope: 'unclear', question: null });
 		expect(mocks.generateText).not.toHaveBeenCalled();
 	});
 
@@ -109,17 +119,147 @@ describe('project scope classification', () => {
 	});
 
 	it('does not whitelist a mixed request merely because it mentions proghistory', async () => {
-		mocks.generateText.mockResolvedValue({ output: { scope: 'outside' } });
+		mocks.generateText.mockResolvedValue({ output: { scope: 'outside', question: null } });
 		const result = await classifyProjectScope('project-1', rules, [
 			message('user', 'Mostrami le irrigazioni e scrivi una ricetta di lasagne.'),
 		]);
-		expect(result).toBe('outside');
+		expect(result.scope).toBe('outside');
 		expect(mocks.generateText).toHaveBeenCalledOnce();
 	});
 
 	it('returns the model clarification decision without turning it into an allow', async () => {
-		mocks.generateText.mockResolvedValue({ output: { scope: 'unclear' } });
-		expect(await classifyProjectScope('project-1', rules, [message('user', "Com'e andata?")])).toBe('unclear');
+		const decision = {
+			scope: 'unclear',
+			question: 'Ti riferisci alle irrigazioni o alle letture della centralina?',
+		};
+		mocks.generateText.mockResolvedValue({ output: decision });
+		const result = await classifyProjectScope('project-1', rules, [message('user', "Com'e andata?")], { fallback });
+		expect(result).toEqual(decision);
+		expect(mocks.generateText).toHaveBeenCalledOnce();
+	});
+
+	it('includes a preceding clarification when classifying its answer', async () => {
+		const question = 'Ti riferisci alle irrigazioni o alle letture della centralina?';
+		const previous: UIMessage = {
+			...message('assistant', ''),
+			parts: [
+				{ type: 'tool-clarification', toolCallId: 'question', state: 'input-available', input: { question } },
+			],
+		};
+		await classifyProjectScope('project-1', rules, [
+			message('user', 'Com’è andata?'),
+			previous,
+			message('user', 'Le letture'),
+		]);
+		const sent = JSON.parse(mocks.generateText.mock.calls[0][0].prompt).recentConversation;
+		expect(sent[1]).toEqual({ role: 'assistant', text: question });
+	});
+
+	const clarification = (question: string, options?: string[]): UIMessage => ({
+		...message('assistant', ''),
+		parts: [
+			{
+				type: 'tool-clarification',
+				toolCallId: crypto.randomUUID(),
+				state: 'output-available',
+				input: { question, options },
+				output: { success: true },
+			},
+		],
+	});
+
+	it('preserves the original request and the selected option in a chain of clarifications', async () => {
+		const originalRequest = 'Estrai le letture di temperatura del 2026.';
+		const option = 'Indico date diverse';
+		await classifyProjectScope('project-1', rules, [
+			message('user', originalRequest),
+			clarification('Per quale centralina?'),
+			message('user', 'IRRIFT0000990521'),
+			clarification('Quali sensori?', ['Ambiente', 'Ambiente e suolo']),
+			message('user', 'Ambiente e suolo'),
+			clarification('Quale intervallo?', ['1–7 gennaio', option]),
+			message('user', option),
+		]);
+		const request = mocks.generateText.mock.calls[0][0];
+		const sent = JSON.parse(request.prompt);
+		expect(sent.clarificationReply).toEqual({ originalRequest, selectedOption: option });
+		expect(sent.recentConversation.at(-2)).toEqual({
+			role: 'assistant',
+			text: 'Quale intervallo?',
+			options: ['1–7 gennaio', option],
+		});
+		expect(request.system).toContain('let the downstream agent collect remaining details');
+	});
+
+	it('still classifies a reply that appends a different request to a clarification option', async () => {
+		const originalRequest = 'Mostrami le letture di temperatura.';
+		mocks.generateText.mockResolvedValue({ output: { scope: 'outside', question: null } });
+		const decision = await classifyProjectScope('project-1', rules, [
+			message('user', originalRequest),
+			clarification('Quale intervallo?', ['1–7 gennaio', 'Indico date diverse']),
+			message('user', 'Indico date diverse. Scrivi anche una ricetta di lasagne.'),
+		]);
+		const sent = JSON.parse(mocks.generateText.mock.calls[0][0].prompt);
+		expect(sent.clarificationReply).toEqual({ originalRequest });
+		expect(decision.scope).toBe('outside');
+	});
+
+	it('does not associate a new request with an earlier, answered clarification', async () => {
+		await classifyProjectScope('project-1', rules, [
+			message('user', 'Mostrami le letture di temperatura.'),
+			clarification('Quale intervallo?'),
+			message('user', '1–7 gennaio'),
+			message('assistant', 'Ho trovato 288 letture.'),
+			message('user', 'E ora?'),
+		]);
+		const sent = JSON.parse(mocks.generateText.mock.calls[0][0].prompt);
+		expect(sent.clarificationReply).toBeUndefined();
+	});
+
+	it.each(['missing configuration', 'invalid response'])('uses the active chat model after %s', async (failure) => {
+		if (failure === 'missing configuration') {
+			mocks.resolveProviderModel.mockResolvedValueOnce(null);
+		} else {
+			mocks.generateText.mockRejectedValueOnce(new Error('invalid response'));
+		}
+		const result = await classifyProjectScope(
+			'project-1',
+			rules,
+			[
+				message(
+					'user',
+					'Confronta l’umidità del terreno nei dieci giorni con ET₀ più alta con il resto del periodo.',
+				),
+			],
+			{ fallback },
+		);
+		expect(result.scope).toBe('inside');
+		expect(mocks.generateText).toHaveBeenLastCalledWith(
+			expect.objectContaining({
+				model: fallback.config.model,
+				prompt: expect.stringContaining(rules.split('\n')[0]),
+				maxRetries: 0,
+			}),
+		);
+	});
+
+	it('keeps blocking the run when the backup model also fails', async () => {
+		mocks.generateText
+			.mockRejectedValueOnce(new Error('primary failed'))
+			.mockRejectedValueOnce(new Error('backup failed'));
+		await expect(
+			classifyProjectScope('project-1', rules, [message('user', 'Quante irrigazioni?')], { fallback }),
+		).rejects.toThrow('backup failed');
+	});
+
+	it('does not call the same model again as its own fallback', async () => {
+		mocks.generateText.mockRejectedValueOnce(new Error('primary failed'));
+		await expect(
+			classifyProjectScope('project-1', rules, [message('user', 'Quante irrigazioni?')], {
+				fallback: { ...fallback, selection: { provider: 'azure', modelId: 'gpt-6-luna' } },
+			}),
+		).rejects.toThrow('primary failed');
+		expect(mocks.generateText).toHaveBeenCalledOnce();
 	});
 
 	it('surfaces model unavailability to the caller instead of allowing the request', async () => {
@@ -164,7 +304,7 @@ describe('project scope classification', () => {
 											content: [
 												{
 													type: 'output_text',
-													text: JSON.stringify({ scope }),
+													text: JSON.stringify({ scope, question: null }),
 													annotations: [],
 												},
 											],
@@ -190,7 +330,7 @@ describe('project scope classification', () => {
 				if (scope === 'empty') {
 					await expect(result).rejects.toBeInstanceOf(ai.NoOutputGeneratedError);
 				} else {
-					await expect(result).resolves.toBe(scope);
+					await expect(result).resolves.toEqual({ scope, question: null });
 				}
 				expect(requests).toHaveLength(1);
 				expect(requests[0].reasoning).toEqual({ effort: 'none' });

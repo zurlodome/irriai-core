@@ -702,18 +702,36 @@ export class AgentManager {
 				if (hasProjectScopeGuard(userRules)) {
 					let reply: string | undefined;
 					try {
-						const scope = await classifyProjectScope(this.chat.projectId, userRules, uiMessages);
-						reply =
-							scope === 'outside'
-								? OUTSIDE_PROJECT_SCOPE
-								: scope === 'unclear'
-									? UNCLEAR_PROJECT_SCOPE
-									: undefined;
+						const decision = await classifyProjectScope(this.chat.projectId, userRules, uiMessages, {
+							fallback: { selection: this._modelSelection, config: this._modelConfig },
+							signal: this._abortController.signal,
+						});
+						if (decision.scope === 'unclear') {
+							const toolCallId = crypto.randomUUID();
+							const question = decision.question?.trim();
+							writer.write({
+								type: 'tool-input-available',
+								toolCallId,
+								toolName: 'clarification',
+								input: {
+									question: question && question.length <= 280 ? question : UNCLEAR_PROJECT_SCOPE,
+								},
+							});
+							writer.write({
+								type: 'tool-output-available',
+								toolCallId,
+								output: { _version: '1', success: true },
+							});
+							return;
+						}
+						if (decision.scope === 'outside') {
+							reply = OUTSIDE_PROJECT_SCOPE;
+						}
 					} catch (cause) {
 						logger.error(`Project scope classification failed: ${String(cause)}`, {
 							source: 'agent',
 							projectId: this.chat.projectId,
-							context: { chatId: this.chat.id, modelId: 'gpt-6-luna' },
+							context: { chatId: this.chat.id, modelId: this._modelSelection.modelId },
 						});
 						reply = UNAVAILABLE_PROJECT_SCOPE;
 					}
