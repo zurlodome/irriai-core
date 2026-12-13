@@ -10,14 +10,14 @@ import type { QueryResult } from '../types/tools';
 import { getErrorMessage } from '../utils/utils';
 import { AgentChat, AgentRunResult, AgentService } from './agent';
 import { runSqlOverQueryResults } from './duckdb.service';
-import { buildVerificationMessages } from './test-agent-verification';
+import { buildVerificationMessages, findDisplayedQueryResult } from './test-agent-verification';
 
 export interface VerificationResult {
 	/** Rows the verification query returned, or null when no answer could be produced */
 	data: Record<string, unknown>[] | null;
-	/** The DuckDB query the agent wrote over its own query results */
+	/** The DuckDB query over its own results, when the answer needs reconstruction */
 	sql: string | null;
-	/** The agent's queries that the DuckDB query reads from */
+	/** The agent's queries that supply the verified rows */
 	sourceQueries: TestSourceQuery[];
 	error: string | null;
 }
@@ -115,6 +115,16 @@ export class TestAgentService extends AgentService {
 		const { queryResults } = agentResult;
 		if (queryResults.size === 0) {
 			return { data: null, sql: null, sourceQueries: [], error: 'The agent did not run any SQL query.' };
+		}
+
+		const displayed = findDisplayedQueryResult(agentResult.text, expectedColumns, queryResults);
+		if (displayed) {
+			return {
+				data: displayed.data,
+				sql: null,
+				sourceQueries: [displayed.sourceQuery],
+				error: null,
+			};
 		}
 
 		const resolvedSelectedModel = await this._getResolvedLlmSelectedModel(projectId, model);

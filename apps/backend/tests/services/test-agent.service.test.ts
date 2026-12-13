@@ -6,7 +6,7 @@ import { z } from 'zod';
 
 import type { AgentRunResult } from '../../src/services/agent';
 import { findSourceQueries, TestAgentService } from '../../src/services/test-agent.service';
-import { buildVerificationMessages } from '../../src/services/test-agent-verification';
+import { buildVerificationMessages, findDisplayedQueryResult } from '../../src/services/test-agent-verification';
 import type { QueryResult } from '../../src/types/tools';
 
 const queryResults = new Map<string, QueryResult>([
@@ -146,6 +146,47 @@ describe('buildVerificationMessages', () => {
 		]);
 
 		expect(JSON.stringify(sentBodies[0])).toContain('reasoningContent');
+	});
+});
+
+describe('direct verification of a displayed query result', () => {
+	const sql = 'SELECT 42 AS revenue, NULL AS prior_year';
+	const rows = [{ revenue: 42, prior_year: null }];
+	const results = new Map<string, QueryResult>([
+		['query_revenue', { sqlQuery: sql, columns: ['revenue', 'prior_year'], data: rows }],
+	]);
+	const columns = ['revenue', 'prior_year'];
+	const table = '| prior_year | revenue |\n| --- | ---: |\n| NULL | 42 |';
+
+	it('uses the stored rows when the sole visible table exactly reports them', async () => {
+		const service = new TestAgentService();
+		const result = await service.runVerification(
+			'project',
+			'user',
+			'What is the revenue?',
+			{
+				text: table,
+				queryResults: results,
+			} as AgentRunResult,
+			columns,
+		);
+
+		expect(result).toEqual({ data: rows, sql: null, sourceQueries: [{ id: 'query_revenue', sql }], error: null });
+	});
+
+	it.each([
+		['prose accompanying the table', 'Revenue is 43.\n\n' + table],
+		['a changed visible value', table.replace('42', '43')],
+		['a missing visible value', table.replace('NULL', '?')],
+		['a partial table', '| revenue |\n| --- |\n| 42 |'],
+	])('keeps reconstruction for %s', (_description, answer) => {
+		expect(findDisplayedQueryResult(answer, columns, results)).toBeNull();
+	});
+
+	it('keeps reconstruction when more than one query contributed data', () => {
+		const multiple = new Map(results);
+		multiple.set('query_other', { sqlQuery: sql, columns, data: rows });
+		expect(findDisplayedQueryResult(table, columns, multiple)).toBeNull();
 	});
 });
 
