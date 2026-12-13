@@ -33,7 +33,7 @@ function getClarification(message: UIMessage | undefined) {
 	if (message?.role !== 'assistant') {
 		return;
 	}
-	const part = message.parts.findLast((part) => part.type === 'tool-clarification');
+	const part = message.parts.filter((part) => part.type === 'tool-clarification').at(-1);
 	if ((part?.state === 'input-available' || part?.state === 'output-available') && part.input?.question?.trim()) {
 		return part.input;
 	}
