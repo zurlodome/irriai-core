@@ -335,7 +335,7 @@ function resolveDefaultOptions(provider: LlmProvider, modelId: string, defaultOp
 				model.capabilities?.thinking !== undefined &&
 				model.capabilities.thinking !== 'none',
 		);
-		if (kind === 'openai' && knownReasoningModel) {
+		if ((kind === 'openai' || kind === 'azure') && knownReasoningModel) {
 			return { ...defaultOptions, forceReasoning: true };
 		}
 		return defaultOptions;
@@ -491,13 +491,10 @@ function resolveThinking(
 	switch (kind) {
 		case 'nao':
 		case 'openai':
-			return resolveEffortThinking(effort, (e) => ({
-				reasoningEffort: (capabilities?.effortMap ?? EFFORT_TO_OPENAI)[e],
-				forceReasoning: true,
-			}));
 		case 'azure':
 			return resolveEffortThinking(effort, (e) => ({
 				reasoningEffort: (capabilities?.effortMap ?? EFFORT_TO_OPENAI)[e],
+				forceReasoning: true,
 			}));
 		case 'openrouter':
 			return resolveEffortThinking(effort, (e) => ({

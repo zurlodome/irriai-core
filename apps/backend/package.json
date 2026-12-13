@@ -21,7 +21,7 @@
 		"./monitoring": "./src/types/monitoring.ts"
 	},
 	"scripts": {
-		"dev": "PATH=\"$(cd ../../cli && pwd)/.venv/bin:$PATH\" bun --watch src/index.ts",
+		"dev": "bun scripts/dev.ts",
 		"fastapi": "cd ../../cli && uv run ../apps/backend/fastapi/main.py --reload",
 		"build": "bun build src/index.ts --target bun --packages external --minify --outdir dist && cp src/services/codemode/worker.mjs dist/worker.mjs",
 		"build:standalone": "bun build src/cli.ts src/services/codemode/worker.mjs --compile --outfile nao-chat-server --external playwright-core --external puppeteer-core --external @boxlite-ai/boxlite --external @duckdb/node-bindings --external sharp --compile-autoload-package-json",

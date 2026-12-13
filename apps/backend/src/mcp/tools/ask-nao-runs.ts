@@ -5,6 +5,7 @@ export interface AskNaoQuery {
 	columns: string[];
 	row_count: number;
 	preview: Record<string, unknown>[];
+	telemetry_sources?: string[];
 }
 
 export interface AskNaoStory {

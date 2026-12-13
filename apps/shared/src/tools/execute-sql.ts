@@ -55,6 +55,7 @@ export const OutputSchema = z.object({
 	 * represent the total number of matching rows.
 	 */
 	applied_limit: z.number().optional(),
+	telemetry_sources: z.array(z.string()).optional(),
 	/**
 	 * Story-filter SQL template syntax issues. The stripped query may still execute,
 	 * but filters will not apply correctly until these are fixed via execute_sql with query_id.

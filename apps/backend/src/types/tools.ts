@@ -18,6 +18,7 @@ export interface QueryResult {
 	semanticQuery?: executeSemanticQuery.SemanticQuery;
 	/** The SQL as the model wrote it (filter templates included), set for results produced in the current run. */
 	sqlQuery?: string;
+	telemetry_sources?: string[];
 	databaseId?: string;
 }
 

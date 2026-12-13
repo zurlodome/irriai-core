@@ -137,6 +137,74 @@ describe('project scope classification', () => {
 		).rejects.toThrow('provider unavailable');
 	});
 
+	it.each(['inside', 'outside', 'unclear', 'empty'] as const)(
+		'uses the real Azure SDK adapter for a %s response',
+		async (scope) => {
+			const providers =
+				await vi.importActual<typeof import('../../src/agents/providers')>('../../src/agents/providers');
+			const ai = await vi.importActual<typeof import('ai')>('ai');
+			const requests: Record<string, unknown>[] = [];
+			const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
+				requests.push(JSON.parse(String(init?.body)));
+				return new Response(
+					JSON.stringify({
+						id: 'response-scope-test',
+						created_at: 1,
+						model: 'gpt-6-luna',
+						status: scope === 'empty' ? 'incomplete' : 'completed',
+						incomplete_details: scope === 'empty' ? { reason: 'max_output_tokens' } : null,
+						output:
+							scope === 'empty'
+								? []
+								: [
+										{
+											type: 'message',
+											id: 'message-scope-test',
+											role: 'assistant',
+											content: [
+												{
+													type: 'output_text',
+													text: JSON.stringify({ scope }),
+													annotations: [],
+												},
+											],
+										},
+									],
+						usage: { input_tokens: 20, output_tokens: 12 },
+					}),
+					{ headers: { 'content-type': 'application/json' } },
+				);
+			});
+			const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+			try {
+				mocks.resolveProviderModel.mockResolvedValue(
+					providers.createProviderModel(
+						'azure',
+						{ apiKey: 'test-key', baseURL: 'https://azure.example.test/openai' },
+						'gpt-6-luna',
+					),
+				);
+				mocks.disableModelReasoning.mockImplementation(providers.disableModelReasoning);
+				mocks.generateText.mockImplementation(ai.generateText);
+				const result = classifyProjectScope('project-1', rules, [message('user', 'Quante irrigazioni?')]);
+				if (scope === 'empty') {
+					await expect(result).rejects.toBeInstanceOf(ai.NoOutputGeneratedError);
+				} else {
+					await expect(result).resolves.toBe(scope);
+				}
+				expect(requests).toHaveLength(1);
+				expect(requests[0].reasoning).toEqual({ effort: 'none' });
+				expect(requests[0].model).toBe('gpt-6-luna');
+				expect(requests[0].max_output_tokens).toBeGreaterThanOrEqual(512);
+				expect(requests[0]).toMatchObject({ text: { format: { type: 'json_schema' } } });
+				expect(warn).not.toHaveBeenCalled();
+			} finally {
+				fetch.mockRestore();
+				warn.mockRestore();
+			}
+		},
+	);
+
 	it('describes program execution history in refusal and clarification messages', () => {
 		expect(OUTSIDE_PROJECT_SCOPE).toContain('esecuzioni');
 		expect(UNCLEAR_PROJECT_SCOPE).toContain('esecuzioni');

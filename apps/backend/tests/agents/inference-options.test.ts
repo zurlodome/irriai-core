@@ -197,11 +197,11 @@ describe('OpenAI / Azure', () => {
 		expect(options.forceReasoning).toBe(true);
 	});
 
-	it('does not set forceReasoning on azure, whose SDK has no such option', () => {
+	it('marks Azure reasoning models for its shared OpenAI SDK adapter', () => {
 		const { options } = resolve('azure', 'gpt-5.5', { reasoningEffort: 'high' });
 
 		expect(options.reasoningEffort).toBe('high');
-		expect(options).not.toHaveProperty('forceReasoning');
+		expect(options.forceReasoning).toBe(true);
 	});
 
 	it('clamps a stale max effort to high on listed models that lack xhigh', () => {
@@ -259,7 +259,7 @@ describe('OpenAI / Azure', () => {
 	});
 
 	it('marks catalogued reasoning models as reasoning for the OpenAI SDK adapter', () => {
-		for (const provider of ['openai'] as const) {
+		for (const provider of ['openai', 'azure'] as const) {
 			for (const modelId of ['gpt-5.6-sol', 'gpt-6-luna']) {
 				const { options } = resolve(provider, modelId, { reasoningEffort: 'low' });
 				expect(options.forceReasoning).toBe(true);

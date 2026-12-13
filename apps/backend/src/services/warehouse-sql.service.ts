@@ -1,6 +1,7 @@
 import type { WarehouseRowSecurity } from '@nao/shared';
 
 import { env } from '../env';
+import { getUserRoleInProject } from '../queries/project.queries';
 import { assertWarehouseTableAccess, type WarehouseTableAccess } from './context-access';
 
 interface WarehouseSqlOptions {
@@ -12,6 +13,7 @@ interface WarehouseSqlOptions {
 	tableAccess: WarehouseTableAccess;
 	rowSecurity: WarehouseRowSecurity;
 	allowedMboSns: string[] | null;
+	actor?: { projectId: string; userId: string };
 }
 
 export interface WarehouseSqlResult {
@@ -20,6 +22,7 @@ export interface WarehouseSqlResult {
 	columns: string[];
 	dialect?: string;
 	applied_limit?: number;
+	telemetry_sources?: string[];
 }
 
 export interface WarehouseSqlValidation {
@@ -79,6 +82,10 @@ async function requestWarehouseSql<T>(
 	options: WarehouseSqlOptions,
 ): Promise<T> {
 	const scoped = options.allowedMboSns !== null && options.allowedMboSns !== undefined;
+	const routeIrrifarmAdminHistory =
+		!scoped &&
+		options.actor !== undefined &&
+		(await getUserRoleInProject(options.actor.projectId, options.actor.userId)) === 'admin';
 	let response: Response;
 	try {
 		response = await fetch(`http://localhost:${env.FASTAPI_PORT}${path}`, {
@@ -94,6 +101,7 @@ async function requestWarehouseSql<T>(
 				table_access: serializeTableAccess(assertWarehouseTableAccess(options.tableAccess)),
 				row_security: serializeRowSecurity(options.rowSecurity),
 				...(scoped && { allowed_mbo_sns: options.allowedMboSns }),
+				...(routeIrrifarmAdminHistory && { route_irrifarm_admin_history: true }),
 				...(options.databaseId && { database_id: options.databaseId }),
 				...(options.envVars && Object.keys(options.envVars).length > 0 && { env_vars: options.envVars }),
 				...(options.azureAccessToken && { azure_access_token: options.azureAccessToken }),
@@ -104,7 +112,7 @@ async function requestWarehouseSql<T>(
 		if (scoped && error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError')) {
 			throw new WarehouseSqlError(
 				408,
-				`Irrifarm SQL query exceeded ${env.IRRIFARM_QUERY_TIMEOUT_MS} ms. Narrow the MBO selection or time interval and retry.`,
+				`Irrifarm SQL query exceeded ${env.IRRIFARM_QUERY_TIMEOUT_MS} ms. Stop SQL queries for this turn. Report the incomplete analysis and ask the user to confirm a narrower controller selection or time interval.`,
 			);
 		}
 		throw error;

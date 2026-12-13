@@ -434,6 +434,7 @@ function buildWarehouseSqlOptions(executionContext: StoryExecutionContext, datab
 		tableAccess: context.warehouseTableAccess,
 		rowSecurity: context.warehouseRowSecurity ?? { enforced: false },
 		allowedMboSns: context.allowedMboSns,
+		actor: { projectId: context.projectId, userId: context.userId },
 	};
 }
 

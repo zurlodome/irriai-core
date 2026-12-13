@@ -92,6 +92,7 @@ const ASK_NAO_QUERIES_SCHEMA = z
 				.array(z.string())
 				.describe('Column names in the result — use these for `x_axis_key` and `series[].data_key`.'),
 			row_count: z.number().describe('Total number of rows returned.'),
+			telemetry_sources: z.array(z.string()).optional().describe('Telemetry tables selected by the SQL backend.'),
 			preview: z
 				.array(z.record(z.string(), z.unknown()))
 				.describe('First 3 rows — useful to infer x_axis_type and chart_type.'),

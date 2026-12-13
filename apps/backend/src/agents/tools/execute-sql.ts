@@ -89,6 +89,7 @@ export async function executeQuery(
 		tableAccess: context.warehouseTableAccess,
 		rowSecurity: context.warehouseRowSecurity ?? { enforced: false },
 		allowedMboSns: context.allowedMboSns,
+		actor: { projectId: context.projectId, userId: context.userId },
 	});
 	const id = query_id ?? (`query_${crypto.randomUUID().slice(0, 8)}` as const);
 
@@ -96,6 +97,7 @@ export async function executeQuery(
 		columns: data.columns,
 		data: data.data,
 		sqlQuery: sql_query,
+		...(data.telemetry_sources && { telemetry_sources: data.telemetry_sources }),
 		...(database_id && { databaseId: database_id }),
 		...(options.semanticQuery && { semanticQuery: options.semanticQuery }),
 	});

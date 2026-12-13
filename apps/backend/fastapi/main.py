@@ -29,9 +29,13 @@ sys.path.insert(0, str(fastapi_path))
 sys.path.insert(0, str(cli_path))
 
 from irrifarm_scope import (  # noqa: E402
+    SENSOR_ARCHIVE_NAME,
+    SENSOR_ARCHIVE_PATTERN,
     IrrifarmScopeError,
+    apply_irrifarm_admin_history,
     apply_irrifarm_query_guardrails,
     apply_irrifarm_scope,
+    italian_today,
 )
 
 from api_models import (  # noqa: E402
@@ -53,6 +57,7 @@ from nao_core.config import NaoConfig, NaoConfigError  # noqa: E402
 from nao_core.config.databases.allow_listed_only_guard import (  # noqa: E402
     AllowListedOnlyGuardError,
     enforce_allow_listed_only,
+    load_allowed_context_tables,
     query_references_base_tables,
 )
 from nao_core.config.databases.bigquery import (  # noqa: E402
@@ -258,7 +263,9 @@ def _execute_sql_with_guards(
         conn.disconnect()
 
 
-def _query_result_response(df: pd.DataFrame, dialect: str, applied_limit: int | None = None) -> Response:
+def _query_result_response(
+    df: pd.DataFrame, dialect: str, applied_limit: int | None = None, telemetry_sources: list[str] | None = None
+) -> Response:
     """Results can hold hundreds of thousands of rows: serialize column by column and skip response model validation."""
     columns = [str(column) for column in df.columns]
     column_values = [_column_values(df.iloc[:, index]) for index in range(len(columns))]
@@ -270,6 +277,7 @@ def _query_result_response(df: pd.DataFrame, dialect: str, applied_limit: int | 
             "columns": columns,
             "dialect": dialect,
             **({"applied_limit": applied_limit} if applied_limit is not None else {}),
+            **({"telemetry_sources": telemetry_sources} if telemetry_sources else {}),
         },
         default=_json_fallback,
         option=orjson.OPT_SERIALIZE_NUMPY,
@@ -547,20 +555,55 @@ def _validate_request(
 # =============================================================================
 
 
-def _prepare_irrifarm_request(request: ExecuteSQLRequest, dialect: str) -> tuple[ExecuteSQLRequest, int | None]:
-    if request.allowed_mbo_sns is None:
+def _prepare_irrifarm_request(
+    request: ExecuteSQLRequest,
+    db_config: Any,
+    project_path: Path,
+    database_folder: str,
+    *,
+    telemetry_sources: set[str] | None = None,
+) -> tuple[ExecuteSQLRequest, int | None]:
+    if request.allowed_mbo_sns is None and not request.route_irrifarm_admin_history:
         return request, None
+    archive_years = None
+    if db_config.type == "mysql" and SENSOR_ARCHIVE_PATTERN in db_config.include:
+        schema = db_config.schema_name or db_config.get_database_name()
+        archive_years = {
+            int(match[1])
+            for table_schema, table in load_allowed_context_tables(project_path, db_config, database_folder)
+            if table_schema == schema
+            and (match := SENSOR_ARCHIVE_NAME.fullmatch(table))
+            and db_config.matches_pattern(schema, table)
+        }
+    today = italian_today() if archive_years is not None else None
+    max_rows = int(os.environ.get("IRRIFARM_MAX_QUERY_ROWS", 500))
+    timeout_ms = int(os.environ.get("IRRIFARM_QUERY_TIMEOUT_MS", 15000))
     try:
-        scoped = apply_irrifarm_scope(request.sql, request.allowed_mbo_sns, dialect)
+        if request.allowed_mbo_sns is None:
+            if archive_years is None:
+                return request, None
+            routed, limit = apply_irrifarm_admin_history(
+                request.sql, archive_years, max_rows, timeout_ms, today=today, telemetry_sources=telemetry_sources
+            )
+            return request.model_copy(update={"sql": routed}), limit
         bounded, limit = apply_irrifarm_query_guardrails(
-            scoped,
-            dialect,
-            int(os.environ.get("IRRIFARM_MAX_QUERY_ROWS", 500)),
-            int(os.environ.get("IRRIFARM_QUERY_TIMEOUT_MS", 15000)),
+            request.sql,
+            db_config.type,
+            max_rows,
+            timeout_ms,
+            today=today,
+        )
+        scoped = apply_irrifarm_scope(
+            bounded,
+            request.allowed_mbo_sns,
+            db_config.type,
+            archive_years=archive_years,
+            today=today,
+            telemetry_sources=telemetry_sources,
         )
     except IrrifarmScopeError as error:
         raise HTTPException(status_code=400, detail=str(error)) from error
-    return request.model_copy(update={"sql": bounded}), limit
+    return request.model_copy(update={"sql": scoped}), limit
 
 
 @app.get("/health", response_model=HealthResponse)
@@ -588,7 +631,10 @@ async def health_check():
 def execute_sql(request: ExecuteSQLRequest):
     try:
         project_path, db_config, database_folder = _load_database(request)
-        request, applied_limit = _prepare_irrifarm_request(request, db_config.type)
+        telemetry_sources: set[str] = set()
+        request, applied_limit = _prepare_irrifarm_request(
+            request, db_config, project_path, database_folder, telemetry_sources=telemetry_sources
+        )
         group_allowed_tables = _active_group_allowed_tables(request.table_access, db_config, database_folder)
         row_security_policies = _active_row_security_policies(request.row_security, db_config, database_folder)
         try:
@@ -631,7 +677,7 @@ def execute_sql(request: ExecuteSQLRequest):
             RowSecurityGuardError,
         ) as error:
             raise HTTPException(status_code=400, detail=str(error)) from error
-        return _query_result_response(df, db_config.type, applied_limit)
+        return _query_result_response(df, db_config.type, applied_limit, sorted(telemetry_sources))
     except HTTPException:
         raise
     except NaoConfigError as e:
@@ -650,7 +696,7 @@ def execute_sql(request: ExecuteSQLRequest):
 def validate_sql(request: ExecuteSQLRequest):
     try:
         project_path, db_config, database_folder = _load_database(request)
-        request, _ = _prepare_irrifarm_request(request, db_config.type)
+        request, _ = _prepare_irrifarm_request(request, db_config, project_path, database_folder)
         group_allowed_tables = _active_group_allowed_tables(request.table_access, db_config, database_folder)
         row_security_policies = _active_row_security_policies(request.row_security, db_config, database_folder)
         try:

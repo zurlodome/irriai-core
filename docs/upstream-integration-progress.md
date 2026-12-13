@@ -43,7 +43,7 @@ I campioni coprono utenti, organizzazioni, progetti/configurazione, chat, identi
 - Scope MBO trasportato nel servizio warehouse, SQL/validazione FastAPI, reference verification e live story. Scope vuoto rimane restrittivo. Test DuckDB verificano l'intersezione con RLS.
 - Filtri e query story eseguiti con identità del richiedente. Le richieste con viewer/scope non riutilizzano la cache globale; il warmup scoped non la popola.
 - Asset protetti da autenticazione, appartenenza al progetto e permessi correnti del documento, con cache privata disabilitata. Il diniego restituisce HTTP 403. Lettura di file e riferimenti ad asset riusa i controlli upstream sui percorsi.
-- Conservati auth, branding, contesto agente e configurazione modelli Irrifarm, adattandoli ai contratti upstream. Azure non riceve l'opzione OpenAI `forceReasoning`.
+- Conservati auth, branding, contesto agente e configurazione modelli Irrifarm, adattandoli ai contratti upstream. Azure condivide l'adattatore OpenAI e ne supporta `forceReasoning`: applicato ai modelli reasoning riconosciuti dal catalogo, per inoltrare correttamente anche `reasoningEffort: none`. Il classificatore usa un budget di 512 token. Correzione verificata con l'SDK reale e fetch simulato, più una richiesta sintetica riuscita al deployment Azure configurato.
 - Ripristinato `example/`, necessario al nuovo onboarding. Conservato Node 24.22.1.
 - Lock npm/Bun allineati e dipendenze installate dalla versione npm fissata. Nessuna disabilitazione della verifica TLS.
 - Template CLI: scrittura UTF-8 esplicita, percorsi glob portabili e rifiuto di percorsi con radice Windows; test dei permessi indipendente da chmod Unix.

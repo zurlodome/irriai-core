@@ -105,6 +105,7 @@ class ExecuteSQLRequest(StrictRequestModel):
     env_vars: dict[str, str] | None = None
     azure_access_token: str | None = None
     allowed_mbo_sns: list[str] | None = None
+    route_irrifarm_admin_history: bool = False
     enforce_excluded_columns: bool = False
 
     @field_validator("table_access", mode="before")
@@ -128,6 +129,7 @@ class ExecuteSQLResponse(BaseModel):
     columns: list[str]
     dialect: str | None = None
     applied_limit: int | None = None
+    telemetry_sources: list[str] | None = None
 
 
 class ValidateSQLResponse(BaseModel):
