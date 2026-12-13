@@ -41,6 +41,10 @@ vi.mock('../../src/queries/chat.queries', () => ({
 	getChatProjectId: mocks.getChatProjectId,
 }));
 
+vi.mock('../../src/queries/project.queries', () => ({
+	getUserRoleInProject: vi.fn(async () => null),
+}));
+
 vi.mock('../../src/queries/project-llm-config.queries', () => ({
 	getProjectModelProvider: mocks.getProjectModelProvider,
 }));

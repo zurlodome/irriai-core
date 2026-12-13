@@ -13,6 +13,7 @@ vi.mock('../../src/queries/execute-sql.queries', () => ({
 }));
 vi.mock('../../src/queries/project.queries', () => ({
 	getAgentSettings: vi.fn(),
+	getUserRoleInProject: vi.fn(async () => null),
 }));
 vi.mock('../../src/agents/tools/query-app-db', () => ({
 	queryAppDb: vi.fn(),
@@ -23,6 +24,7 @@ vi.mock('../../src/services/local-query.service', () => ({
 
 import executeSqlTool, { executeQuery } from '../../src/agents/tools/execute-sql';
 import { getExecuteSqlPartByQueryIdInChat, updateExecuteSqlPart } from '../../src/queries/execute-sql.queries';
+import { getUserRoleInProject } from '../../src/queries/project.queries';
 import { hasFeature, LICENSE_FEATURES } from '../../src/services/license.service';
 import type { WarehouseTableAccess } from '../../src/services/user-group-context-access.service';
 import type { ToolContext } from '../../src/types/tools';
@@ -254,9 +256,18 @@ describe('Irrifarm warehouse HTTP contract', () => {
 	);
 
 	it('omits Irrifarm scope and timeout for an identity outside the Irrifarm integration', async () => {
-		await executeQuery({ sql_query: 'SELECT 1' }, context('local-admin', null));
+		await executeQuery({ sql_query: 'SELECT 1' }, context('local-user', null));
 		expect(sentRequest().body).not.toHaveProperty('allowed_mbo_sns');
+		expect(sentRequest().body).not.toHaveProperty('route_irrifarm_admin_history');
 		expect(sentRequest().options.signal).toBeUndefined();
+	});
+
+	it('requests Irrifarm history routing for a project admin without an MBO scope', async () => {
+		vi.mocked(getUserRoleInProject).mockResolvedValueOnce('admin');
+		await executeQuery({ sql_query: 'SELECT 1' }, context('local-admin', null));
+		expect(getUserRoleInProject).toHaveBeenCalledWith('irrifarm-project', 'local-admin');
+		expect(sentRequest().body).toMatchObject({ route_irrifarm_admin_history: true });
+		expect(sentRequest().body).not.toHaveProperty('allowed_mbo_sns');
 	});
 
 	it('keeps disjoint user scopes separate across consecutive calls', async () => {
